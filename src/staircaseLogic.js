@@ -67,16 +67,41 @@ class StaircaseLogic {
       fs.renameSync(tmp, this.file);
     } finally { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); }
   }
-  bindRouting(store) { this.routingStore = store; }
-  routeEndpoints(routeId) {
-    const route = this.routingStore?.routes.find(r => r.id === routeId);
+  bindRouting(store) {
+    this.routingStore = store;
+    this.refreshRouting();
+  }
+  routeEndpoints(routeId, graph = this.routingStore) {
+    const route = graph?.routes.find(r => r.id === routeId);
     if (!route) throw Error('Connection does not exist; create a connection first');
     if (route.bidirectional) throw Error('Logic requires a unidirectional connection');
-    const from = this.routingStore.resolve(route.from, this.routingStore.endpoints);
-    const to = this.routingStore.resolve(route.to, this.routingStore.endpoints);
+    const from = this.routingStore.resolve(route.from, graph.endpoints, graph.mqttDevices, graph.astroBlocks);
+    const to = this.routingStore.resolve(route.to, graph.endpoints, graph.mqttDevices, graph.astroBlocks);
     if (from.type !== 'boolean' || to.type !== 'boolean') throw Error('Staircase logic requires boolean signals');
     const endpoint = x => x.astro ? { type: 'astro', value: x.astro.id+':'+x.astro.signal } : x.address ? { type: 'knx', value: x.address } : { type: 'mqtt', value: x.topic };
     return { input: endpoint(from), output: endpoint(to) };
+  }
+  // Resolve route-bound inputs/outputs from the graph rather than treating the
+  // copies in staircase-logic.json as a second source of truth.
+  validateRouting(graph) {
+    for (const block of this.blocks.filter(b => b.routeId)) {
+      const endpoints = this.routeEndpoints(block.routeId, graph);
+      this.validate({ ...block, ...endpoints });
+      if (this.timers.has(block.id) && JSON.stringify(block.output) !== JSON.stringify(endpoints.output)) {
+        throw Error('Wait for the active staircase timer before changing its output: ' + block.name);
+      }
+    }
+  }
+  refreshRouting() {
+    let changed = false;
+    for (const block of this.blocks.filter(b => b.routeId)) {
+      const endpoints = this.routeEndpoints(block.routeId);
+      if (JSON.stringify(block.input) === JSON.stringify(endpoints.input) &&
+          JSON.stringify(block.output) === JSON.stringify(endpoints.output)) continue;
+      Object.assign(block, endpoints);
+      changed = true;
+    }
+    if (changed) this.onChange(this.list());
   }
   onRoute(routeId, payload) {
     const block = this.blocks.find(b => b.routeId === routeId && b.enabled);
@@ -170,7 +195,7 @@ class StaircaseLogic {
     }
     if (changed) this.onChange(this.list());
   }
-  mqttTopics() { return [...new Set(this.blocks.filter(b => b.enabled).flatMap(b => [b.input,b.enableInput].filter(e => e?.type === 'mqtt').map(e => e.value)))]; }
+  mqttTopics() { return [...new Set(this.blocks.filter(b => b.enabled).flatMap(b => [b.routeId ? null : b.input,b.enableInput].filter(e => e?.type === 'mqtt').map(e => e.value)))]; }
   close() { for (const id of this.timers.keys()) this.stop(id); }
 }
 module.exports = StaircaseLogic;

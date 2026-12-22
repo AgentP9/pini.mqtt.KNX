@@ -4,6 +4,7 @@ const EventEmitter = require('events');
 const config = require('./config');
 const KnxHandler = require('./knxHandler');
 const MqttHandler = require('./mqttHandler');
+const { desiredMqttTopics } = require('./mqttSubscriptions');
 const WebServer = require('./webServer');
 const StaircaseLogic = require('./staircaseLogic');
 const path = require('path');
@@ -31,24 +32,20 @@ const staircaseLogic = new StaircaseLogic({
 webServer.staircaseLogic = staircaseLogic;
 eventEmitter.on('staircase-changed', blocks => {
   webServer.io.emit('staircase', blocks);
-  if (mqttHandler.connected) staircaseLogic.mqttTopics().forEach(topic => mqttHandler.subscribe(topic));
+  syncMqttSubscriptions();
 });
 knxHandler.on('groupValueWrite', ({ address, value }) => staircaseLogic.trigger('knx', address, value));
 mqttHandler.on('message', ({ topic, value }) => staircaseLogic.trigger('mqtt', topic, value));
-mqttHandler.on('connected', () => staircaseLogic.mqttTopics().forEach(topic => mqttHandler.subscribe(topic)));
 
 // ── Router helpers ─────────────────────────────────────────────────────────────
 
 // Routing Designer is the sole authority for message flow.
 const routingStore = webServer.routingStore;
 staircaseLogic.bindRouting(routingStore);
-function subscribeVisualRoutes() {
-  for (const route of routingStore.routes) {
-    if (route.enabled && (['mqtt', 'mqttDevice'].includes(route.from.type) || route.bidirectional)) {
-      try { const ref = route.bidirectional && route.from.type === 'device' ? route.to : route.from; const endpoint = routingStore.resolve(ref, routingStore.endpoints); if (endpoint.topic) mqttHandler.subscribe(endpoint.topic); } catch (err) { console.warn('[ROUTING]', err.message); }
-    }
-  }
+function syncMqttSubscriptions() {
+  mqttHandler.setSubscriptions(desiredMqttTopics(routingStore, staircaseLogic));
 }
+syncMqttSubscriptions();
 function routePayload(value, type, toKnx, transform) {
   if (transform?.kind === 'json') {
     let parsed;
@@ -133,8 +130,10 @@ mqttHandler.on('message', ({ topic, value }) => {
     } catch (err) { console.warn('[ROUTING] Invalid MQTT route:', err.message); }
   }
 });
-mqttHandler.on('connected', subscribeVisualRoutes);
-eventEmitter.on('routing-changed', subscribeVisualRoutes);
+eventEmitter.on('routing-changed', () => {
+  staircaseLogic.refreshRouting();
+  syncMqttSubscriptions();
+});
 
 // ── KNX → MQTT ─────────────────────────────────────────────────────────────────
 knxHandler.on('groupValueWrite', ({ address, src, value, name }) => {

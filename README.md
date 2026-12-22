@@ -7,6 +7,7 @@ KNX/MQTT bridge with a visual Routing Designer.
 - **Group addresses** (`groupaddresses.json`) define KNX addresses, names, DPTs and comments. They do not define routing direction.
 - **Devices** (`devices.json`) group KNX addresses into typed signals. A Switch requires a command address; its status address is optional.
 - **Routing Designer** (`routing.json`) is the sole source of truth for enabled connections, their direction and value transformations. KNX→MQTT, MQTT→KNX, bidirectional and KNX→KNX connections are configured here.
+- Einzelne MQTT-Endpunkte und MQTT-Devices können im Routing Designer über das Stiftsymbol bearbeitet werden. „Speichern & aktivieren“ behält die Verbindungs-IDs bei, speichert die Konfiguration und aktualisiert benötigte MQTT-Subscriptions ohne Neustart. Nicht mehr benötigte Topics werden abgemeldet; reine Publish-Ziele werden nicht abonniert. Bei fehlender Brokerverbindung gilt die neue Konfiguration ab dem nächsten Reconnect. Bereits separat als MQTT-Freigabe in einem Logikbaustein eingetragene Topics bleiben eigenständige Eingänge und müssen bei Bedarf dort geändert werden. Ein laufender Treppenhauslicht-Timer muss vor einer Änderung seines Zieltopics beendet sein.
 - **MQTT devices** define topics and payload types. The bridge subscribes to topics referenced by enabled routes rather than implicitly subscribing to `knx/#`.
 
 Only enabled Routing Designer connections forward telegrams. Merely adding a group address or a device does **not** automatically publish to MQTT or accept MQTT commands.

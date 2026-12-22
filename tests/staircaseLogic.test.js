@@ -215,3 +215,26 @@ test('removing an Astro source revokes inverted enable instead of treating it as
   assert.equal(h.logic.list()[0].released,false);
  }finally{h.cleanup();}
 });
+
+test('route-bound staircase follows changed MQTT output and protects an active timer', () => {
+ const h=harness();
+ try {
+  h.logic.save(block);
+  const store=h.logic.routingStore;
+  const oldResolve=store.resolve;
+  store.resolve=ref=>ref.type==='mqtt'?{topic:'home/new-light',type:'boolean'}:oldResolve(ref);
+  h.logic.validateRouting(store);
+  h.logic.refreshRouting();
+  assert.equal(h.logic.list()[0].output.value,'home/new-light');
+  h.logic.onRoute('route-flur','ON');
+  h.logic.onRoute('route-flur','OFF');
+  store.resolve=ref=>ref.type==='mqtt'?{topic:'home/third-light',type:'boolean'}:oldResolve(ref);
+  assert.throws(()=>h.logic.validateRouting(store),/active staircase timer/);
+  h.advance(10000);
+  assert.deepEqual(h.sent,[['mqtt','home/new-light','ON'],['mqtt','home/new-light','OFF']]);
+  h.logic.validateRouting(store);
+  h.logic.refreshRouting();
+  h.logic.onRoute('route-flur','ON');
+  assert.deepEqual(h.sent.at(-1),['mqtt','home/third-light','ON']);
+ } finally {h.cleanup();}
+});
