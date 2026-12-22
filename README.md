@@ -50,6 +50,29 @@ Use the supplied `docker-compose.yml`, `Dockerfile` and `.env.example` for envir
 
 Before deploying this breaking architecture cleanup, back up your configuration and verify that all desired data flows are represented by enabled routes. Implicit routing and migration/cleanup endpoints are no longer available.
 
+### Build information (Docker / Portainer)
+
+All application pages display the image build time and Git provenance in the footer. The regular Compose/Portainer deployment remains a source build (`build.context: .`); no extra configuration or Git checkout inside the build context is required.
+
+- Without source metadata the build succeeds and the footer displays **Git-Stand unbekannt** with the actual image build timestamp.
+- For a verified revision, provide the following optional **build arguments** (in Portainer, configure them as stack environment variables before building; they are passed through by Compose):
+  - `BUILD_SOURCE_BRANCH`: the checked-out branch, e.g. `main`
+  - `BUILD_SOURCE_COMMIT`: its full 40-character commit SHA (not a tag or shortened SHA)
+  - `BUILD_SOURCE_REPOSITORY`: defaults to `https://github.com/AgentP9/pini.mqtt.KNX.git`
+  - `BUILD_INFO_STRICT`: defaults to `false`; optionally set `true` for CI/release builds that must reject unavailable or mismatched provenance.
+
+Example for a clean checkout in Bash:
+
+```sh
+BUILD_SOURCE_BRANCH="$(git branch --show-current)" \
+BUILD_SOURCE_COMMIT="$(git rev-parse HEAD)" docker compose build
+docker compose up -d
+```
+
+The optional verification checks the explicit remote branch head and all application files copied into the image against the given commit. A stale SHA, changed source, missing credentials or unavailable repository results in **unknown**, never an invented revision. Strict mode fails instead. Without arguments, there is no remote Git request. No Git client is included in the final image. The build timestamp is generated when the image layer is built, not when a container starts (Docker may reuse that layer). To refresh the timestamp for otherwise identical inputs, rebuild with `--no-cache`.
+
+The JSON is served at `/build-info.json` with no-store caching. A local Node.js run without this generated file also shows the unknown Git status. OCI source labels identify the repository; revision/branch labels are intentionally not set from unverified arguments.
+
 ## Testing
 
 Run `node --test tests/*.test.js` to execute the Node.js regression tests. The focused Astro, routing and staircase checks run automatically through GitHub Actions. Verify real KNX and MQTT traffic in your installation before relying on automation.

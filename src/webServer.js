@@ -31,7 +31,9 @@ class WebServer {
     this.app.use(express.json());
 
     // Serve static frontend
-    this.app.use(express.static(path.join(__dirname, '../public')));
+    this.app.use(express.static(path.join(__dirname, '../public'), {
+      setHeaders: (res, file) => { if (path.basename(file) === 'build-info.json') res.setHeader('Cache-Control', 'no-store'); },
+    }));
 
     this.app.get('/api/routing/diagnostics', (_req, res) => res.json({ issues: this.routingStore.diagnostics() }));
     this.app.post('/api/routing/diagnostics/accept', (req, res) => {

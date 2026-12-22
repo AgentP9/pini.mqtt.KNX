@@ -2,7 +2,13 @@ version: "3.8"
 
 services:
   pinimqtt4knx:
-    build: .
+    build:
+      context: .
+      args:
+        BUILD_SOURCE_REPOSITORY: "${BUILD_SOURCE_REPOSITORY:-https://github.com/AgentP9/pini.mqtt.KNX.git}"
+        BUILD_SOURCE_BRANCH: "${BUILD_SOURCE_BRANCH:-}"
+        BUILD_SOURCE_COMMIT: "${BUILD_SOURCE_COMMIT:-}"
+        BUILD_INFO_STRICT: "${BUILD_INFO_STRICT:-false}"
     container_name: pinimqtt4knx
     restart: unless-stopped
     ports:
