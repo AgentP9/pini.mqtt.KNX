@@ -24,7 +24,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: node --test tests/astroDevice.test.js tests/staircaseLogic.test.js tests/routingStore.test.js tests/routingThreeLanes.test.js tests/routingRoomGroups.test.js tests/mqttSubscriptions.test.js tests/buildInfo.test.js tests/buildInfoUi.test.js
+      - run: node --test tests/astroDevice.test.js tests/staircaseLogic.test.js tests/routingStore.test.js tests/routingThreeLanes.test.js tests/routingRoomGroups.test.js tests/mqttSubscriptions.test.js tests/buildInfo.test.js tests/buildInfoUi.test.js tests/routingLabelLayout.test.js
       - name: Smoke-test default Portainer-compatible Docker build
         run: |
           docker compose config --quiet

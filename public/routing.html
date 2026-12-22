@@ -3,7 +3,7 @@
 <meta name="theme-color" content="#212529"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default"><link rel="manifest" href="/manifest.json"><link rel="apple-touch-icon" href="/favicon.svg"><title>Routing Designer · pini.mqtt.KNX</title>
 <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
 <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet"><script src="/socket.io/socket.io.js"></script><script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
-<link rel="stylesheet" href="/app-shell.css"><script src="/app-shell.js" defer></script><script src="/routingRoomFilter.js"></script><script src="/routingRoomGroups.js"></script>
+<link rel="stylesheet" href="/app-shell.css"><script src="/app-shell.js" defer></script><script src="/routingRoomFilter.js"></script><script src="/routingRoomGroups.js"></script><script src="/routingLabelLayout.js"></script>
 <style>
 .node.type-warning{border:2px solid #dc3545!important;box-shadow:0 0 0 3px rgba(220,53,69,.14)}.signal.type-warning{background:rgba(220,53,69,.12);border-radius:7px}.route-transform.type-warning{border:2px solid #dc3545!important;background:#fff0f0!important;color:#842029!important}.connection-path.type-warning,.connection-arrow.type-warning{stroke:#dc3545!important;stroke-width:4!important}
 .connection-path.has-logic,.connection-arrow.has-logic{stroke:#198754;stroke-width:3}
@@ -27,6 +27,7 @@ body{background:var(--bs-tertiary-bg)}.workspace{position:relative;min-height:42
 .room-heading:first-of-type{margin-top:0}.room-group{display:flow-root;box-sizing:border-box;padding-bottom:.75rem}.room-group .room-heading{margin-top:0}.lanes>#devices>h2,.lanes>#mqtt>h2{min-height:2.5rem;margin-bottom:.75rem!important}
 .room-heading .room-count{font-size:.72rem;color:var(--bs-secondary-color);font-weight:400}
 @media(max-width:900px){.lanes{min-width:1320px;padding:1rem!important;gap:12px!important}}
+.route-transform{max-height:5.2em;overflow:hidden;text-overflow:ellipsis}.connection-path.route-highlight,.connection-arrow.route-highlight{stroke-width:4!important;filter:drop-shadow(0 0 2px var(--bs-primary))}
 </style><script src="/socket.io/socket.io.js"></script><script src="/header-status.js" defer></script></head><body>
 <header class="app-shell dashboard-shell"><div class="app-shell-inner">
   <a class="app-brand" href="/"><i class="bi bi-lightning-charge-fill text-primary me-1"></i> pini.mqtt.KNX</a>
@@ -374,38 +375,59 @@ function logicCardHtml(b){
 function drawLinks(routes=graph.routes.filter(isFocused)){
  const root=$('workspace'),svg=$('links');
  root.querySelectorAll('.route-transform').forEach(x=>x.remove());
- const rect=root.getBoundingClientRect(),width=root.scrollWidth,height=root.scrollHeight;
- svg.setAttribute('viewBox','0 0 '+width+' '+height);svg.setAttribute('width',width);svg.setAttribute('height',height);
- svg.innerHTML='';
+ const lanes=root.querySelector('.lanes');
+ lanes.style.minHeight='';
+ svg.style.width='0px';svg.style.height='0px';svg.innerHTML='';
+ const bounds=root.getBoundingClientRect(),rect={left:bounds.left+root.clientLeft,top:bounds.top+root.clientTop};
+ const width=root.scrollWidth,height=root.scrollHeight;
+ const laneTop=lanes.getBoundingClientRect().top-rect.top+root.scrollTop;
+ const groups=new Map();
+ const signalNames=new Map(allSignals().map(signal=>[signalKey(signal.ref),signal.name]));
+ function layoutLabels(){
+  let drawingHeight=height;
+  for(const [gutter,items] of groups){
+   const header=gutter.querySelector('h2').getBoundingClientRect();
+   const top=header.bottom-rect.top+root.scrollTop+8;
+   const result=packRouteLabels(items.map(item=>({id:item.id,height:item.chip.offsetHeight,preferredY:item.anchorY+(routeLabelOffsets.get(item.id)?.y||0)})),top,height-16,8);
+   drawingHeight=Math.max(drawingHeight,result.requiredBottom+16);
+   const byId=new Map(items.map(item=>[item.id,item]));
+   for(const position of result.placed){const item=byId.get(position.id);item.place(item.anchorX,position.y);}
+  }
+  lanes.style.minHeight=Math.max(0,drawingHeight-laneTop)+'px';
+  const actualHeight=Math.max(drawingHeight,lanes.getBoundingClientRect().bottom-rect.top+root.scrollTop);
+  const actualWidth=Math.max(width,lanes.getBoundingClientRect().right-rect.left+root.scrollLeft);
+  svg.setAttribute('viewBox','0 0 '+actualWidth+' '+actualHeight);
+  svg.setAttribute('width',actualWidth);svg.setAttribute('height',actualHeight);
+  // CSS width:100% would otherwise scale a scroll-wide SVG to the viewport.
+  svg.style.width=actualWidth+'px';svg.style.height=actualHeight+'px';
+ }
  const find=ref=>[...root.querySelectorAll('.signal-btn')].find(el=>el.dataset.key===signalKey(ref));
  for(const r of routes){
   if(logicBlocks.some(block=>block.routeId===r.id))continue;
   const a=find(r.from),b=find(r.to);if(!a||!b)continue;
   const p=a.getBoundingClientRect(),q=b.getBoundingClientRect();
   const knxToKnx=r.from.type==='device'&&r.to.type==='device';
-  const sameCard=knxToKnx&&r.from.id===r.to.id;
   const astroSource=r.from.type==='astro',fromDevice=r.from.type==='device'||astroSource,left=fromDevice?p:q,right=fromDevice?q:p;
   const x1=(astroSource&&r.to.type==='device'?left.left:left.right)-rect.left+root.scrollLeft,y1=left.top+left.height/2-rect.top+root.scrollTop;
   const x2=(knxToKnx?q.right:astroSource&&r.to.type==='device'?right.right:right.left)-rect.left+root.scrollLeft,y2=right.top+right.height/2-rect.top+root.scrollTop;
   const mid=(x1+x2)/2,loopX=Math.max(x1,x2)+70,ns='http://www.w3.org/2000/svg';
-  const paired=routes.find(other=>!logicBlocks.some(block=>block.routeId===other.id)&&other.enabled&&r.enabled&&other.id!==r.id&&signalKey(other.from)===signalKey(r.to)&&signalKey(other.to)===signalKey(r.from));
-  if(paired&&String(r.id)>String(paired.id))continue;
-  const path=document.createElementNS(ns,'path');
-  const originalPath=knxToKnx?'M '+x1+' '+y1+' C '+loopX+' '+y1+', '+loopX+' '+y2+', '+(x2+2)+' '+y2:'M '+x1+' '+y1+' C '+mid+' '+y1+', '+mid+' '+y2+', '+x2+' '+y2;
-  // Default connection controls live in a corridor instead of covering logic cards.
-   const gutter=r.from.type==='astro'&&r.to.type!=='device'?$('connections-logic-mqtt'):$('connections-knx-logic');
-   const gutterRect=gutter.getBoundingClientRect();
-   const anchorX=knxToKnx?loopX:gutterRect.left+gutterRect.width/2-rect.left+root.scrollLeft,anchorY=(y1+y2)/2;
-  const updatePath=(x,y)=>{path.setAttribute('d',x===anchorX&&y===anchorY?originalPath:'M '+x1+' '+y1+' C '+(knxToKnx?x:x1+(x-x1)/2)+' '+y1+', '+x+' '+y+', '+x+' '+y+' C '+x+' '+y+', '+(knxToKnx?x:x+(x2-x)/2)+' '+y2+', '+(knxToKnx?x2+2:x2)+' '+y2);};
+  const path=document.createElementNS(ns,'path'),routeShapes=[path];
+  // Give each independent route its own editable chip in the corridor nearest
+  // its destination. Bidirectional routes use the MQTT-side corridor.
+  const gutter=r.to.type==='device'&&!r.bidirectional?$('connections-knx-logic'):$('connections-logic-mqtt');
+  const gutterRect=gutter.getBoundingClientRect();
+  const anchorX=gutterRect.left+gutterRect.width/2-rect.left+root.scrollLeft;
+  const anchorY=knxToKnx?(y1+y2)/2:routeLabelPreferredY(x1,y1,x2,y2,anchorX);
+  const updatePath=(x,y)=>path.setAttribute('d',routePathThroughLabel(x1,y1,knxToKnx?x2+2:x2,y2,x,y));
   path.setAttribute('class','connection-path'+(r.enabled?'':' inactive')+(routeIssue(r.id)?' type-warning':(logicBlocks.some(b=>b.routeId===r.id&&b.enabled)?' has-logic':'')));svg.appendChild(path);
   const arrowAt=(x,y,rightward)=>{
-   const arrow=document.createElementNS(ns,'path');
+   const arrow=document.createElementNS(ns,'path');routeShapes.push(arrow);
    arrow.setAttribute('d',rightward?'M -7 -4 L 0 0 L -7 4':'M 7 -4 L 0 0 L 7 4');
    arrow.setAttribute('transform','translate('+x+' '+y+')');
    arrow.setAttribute('class','connection-arrow'+(r.enabled?'':' inactive')+(routeIssue(r.id)?' type-warning':(logicBlocks.some(b=>b.routeId===r.id&&b.enabled)?' has-logic':'')));svg.appendChild(arrow);
   };
   if(knxToKnx)arrowAt(x2+2,y2,false);
-  else if(fromDevice)arrowAt(x2-2,y2,!(astroSource&&r.to.type==='device'));
+  else if(fromDevice)arrowAt(x2+(astroSource&&r.to.type==='device'?2:-2),y2,!(astroSource&&r.to.type==='device'));
   else arrowAt(x1+2,y1,false);
   let updateBranch=()=>{};
   // Additional branch: ON is sent to the dimmer value GA, while OFF remains on the switch route.
@@ -430,34 +452,38 @@ function drawLinks(routes=graph.routes.filter(isFocused)){
     svg.appendChild(tip);
    }
   }
-  if((paired||r.bidirectional)&&!knxToKnx){if(fromDevice)arrowAt(x1+2,y1,false);else arrowAt(x2-2,y2,true);}
+  if(r.bidirectional&&!knxToKnx){if(fromDevice)arrowAt(x1+2,y1,false);else arrowAt(x2-2,y2,true);}
   const chip=document.createElement('button');chip.type='button';chip.className='btn btn-sm btn-light border route-transform edit-transform'+(r.enabled?'':' inactive');
-  chip.dataset.id=r.id;chip.textContent=(logicBlocks.some(b=>b.routeId===r.id)?'⏱ ':'')+transformLabel(r);chip.title=routeIssue(r.id)?routeIssue(r.id).reasons.join('; '):'Wertumwandlung bearbeiten';if(routeIssue(r.id))chip.classList.add('type-warning');
+  chip.dataset.id=r.id;chip.textContent=(logicBlocks.some(b=>b.routeId===r.id)?'⏱ ':'')+transformLabel(r);chip.title=(signalNames.get(signalKey(r.from))||'Quelle')+(r.bidirectional?' ↔ ':' → ')+(signalNames.get(signalKey(r.to))||'Ziel')+' · '+transformLabel(r)+(routeIssue(r.id)?' · '+routeIssue(r.id).reasons.join('; '):'');if(routeIssue(r.id))chip.classList.add('type-warning');
+  chip.setAttribute('aria-label',chip.title+' · Wertumwandlung bearbeiten');
+  const highlight=enabled=>routeShapes.forEach(shape=>shape.classList.toggle('route-highlight',enabled));
+  chip.addEventListener('mouseenter',()=>highlight(true));chip.addEventListener('mouseleave',()=>highlight(chip===document.activeElement));
+  chip.addEventListener('focus',()=>highlight(true));chip.addEventListener('blur',()=>highlight(chip.matches(':hover')));
   root.appendChild(chip);
-  chip.style.touchAction='none';chip.style.cursor='grab';chip.style.userSelect='none';
+  chip.style.maxWidth=Math.max(40,gutterRect.width-12)+'px';
+  chip.style.touchAction='none';chip.style.cursor='ns-resize';chip.style.userSelect='none';
   const place=(x,y)=>{chip.style.left=x+'px';chip.style.top=y+'px';updatePath(x,y);updateBranch(x,y);};
-  const offset=routeLabelOffsets.get(r.id)||{x:0,y:0};
-  place(anchorX+offset.x,anchorY+offset.y);
+  if(!groups.has(gutter))groups.set(gutter,[]);
+  groups.get(gutter).push({id:r.id,chip,anchorX,anchorY,place});
   let drag=null,suppressClick=false;
   chip.addEventListener('pointerdown',event=>{
    if(!event.isPrimary||event.button!==0)return;
    suppressClick=false;
-   drag={id:event.pointerId,x:event.clientX,y:event.clientY,left:parseFloat(chip.style.left),top:parseFloat(chip.style.top),scrollX:root.scrollLeft,scrollY:root.scrollTop,moved:false};
+   drag={id:event.pointerId,y:event.clientY,top:parseFloat(chip.style.top),scrollY:root.scrollTop,moved:false};
    chip.setPointerCapture(event.pointerId);
   });
   chip.addEventListener('pointermove',event=>{
    if(!drag||drag.id!==event.pointerId)return;
-   const dx=event.clientX-drag.x,dy=event.clientY-drag.y;
-   if(!drag.moved&&Math.hypot(dx,dy)<5)return;
+   const dy=event.clientY-drag.y+root.scrollTop-drag.scrollY;
+   if(!drag.moved&&Math.abs(dy)<5)return;
    drag.moved=true;chip.style.cursor='grabbing';chip.style.zIndex='6';
-   const halfW=Math.min(width/2,chip.offsetWidth/2),halfH=Math.min(height/2,chip.offsetHeight/2);
-   const x=Math.max(halfW,Math.min(width-halfW,drag.left+dx+root.scrollLeft-drag.scrollX));
-   const y=Math.max(halfH,Math.min(height-halfH,drag.top+dy+root.scrollTop-drag.scrollY));
-   routeLabelOffsets.set(r.id,{x:x-anchorX,y:y-anchorY});place(x,y);
+   const y=Math.max(0,Math.min(root.scrollHeight,drag.top+dy));
+   routeLabelOffsets.set(r.id,{y:y-anchorY});
+   layoutLabels();
   });
   const finish=event=>{
    if(!drag||drag.id!==event.pointerId)return;
-   suppressClick=drag.moved;drag=null;chip.style.cursor='grab';
+   suppressClick=drag.moved;drag=null;chip.style.cursor='ns-resize';chip.style.zIndex='';
    if(chip.hasPointerCapture(event.pointerId))chip.releasePointerCapture(event.pointerId);
   };
   chip.addEventListener('pointerup',finish);
@@ -469,6 +495,7 @@ function drawLinks(routes=graph.routes.filter(isFocused)){
 
   
  }
+ layoutLabels();
  drawLogicLinks();
 }
 $('clear-focus').onclick=()=>{focusAddress=null;focusRoute=null;focusDevice=null;history.replaceState(null,'',location.pathname);render()};
@@ -502,7 +529,7 @@ function logicEndpointSignal(block,port){
  return endpointSignals().find(s=>s.topic===endpoint.value||graph.endpoints.find(e=>e.id===s.ref.id)?.topic===endpoint.value);
 }
 function drawLogicLinks(){
- const root=$('workspace'),svg=$('links'),rect=root.getBoundingClientRect(),ns='http://www.w3.org/2000/svg';
+ const root=$('workspace'),svg=$('links'),bounds=root.getBoundingClientRect(),rect={left:bounds.left+root.clientLeft,top:bounds.top+root.clientTop},ns='http://www.w3.org/2000/svg';
  for(const block of logicBlocks){
   for(const port of ['input','enableInput','output','dimmer']){
    const route=graph.routes.find(r=>r.id===block.routeId);
