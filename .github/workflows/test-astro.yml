@@ -1,0 +1,32 @@
+name: Astro and routing regression
+on:
+  push:
+    branches:
+      - feature/draggable-logic-blocks
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'tests/**'
+      - 'scripts/**'
+      - 'Dockerfile'
+      - 'docker-compose.yml'
+      - '.dockerignore'
+      - '.github/workflows/test-astro.yml'
+jobs:
+  node-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: node --test tests/astroDevice.test.js tests/staircaseLogic.test.js tests/routingStore.test.js tests/routingThreeLanes.test.js tests/routingRoomGroups.test.js tests/mqttSubscriptions.test.js tests/buildInfo.test.js tests/buildInfoUi.test.js
+      - name: Smoke-test default Portainer-compatible Docker build
+        run: |
+          docker compose config --quiet
+          docker build -t pini-knx-build-info-smoke .
+          docker run --rm --entrypoint node pini-knx-build-info-smoke -e 'const a=require("node:assert/strict"); const i=require("/app/public/build-info.json"); a.equal(i.status,"unknown"); a.equal(i.commit,null); a.ok(Number.isFinite(Date.parse(i.builtAt)));'

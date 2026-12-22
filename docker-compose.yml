@@ -2,9 +2,13 @@ version: "3.8"
 
 services:
   pinimqtt4knx:
-    # One-use artifact selector, not a claimed Git revision; verified OCI labels carry the revision.
-    image: knxmqtt-build-information:build-b41c1d293908cd93
-    pull_policy: never
+    build:
+      context: .
+      args:
+        BUILD_SOURCE_REPOSITORY: "${BUILD_SOURCE_REPOSITORY:-https://github.com/AgentP9/pini.mqtt.KNX.git}"
+        BUILD_SOURCE_BRANCH: "${BUILD_SOURCE_BRANCH:-}"
+        BUILD_SOURCE_COMMIT: "${BUILD_SOURCE_COMMIT:-}"
+        BUILD_INFO_STRICT: "${BUILD_INFO_STRICT:-false}"
     container_name: pinimqtt4knx
     restart: unless-stopped
     ports:

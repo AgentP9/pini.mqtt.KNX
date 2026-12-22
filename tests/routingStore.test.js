@@ -135,7 +135,7 @@ test('non-numeric string mapping to number target remains a diagnostic conflict'
 test('JSON boolean mapping with ON/OFF strings does not produce false type conflict',()=>{
  const f=fixture();
  try {
-  const md={id:'shelly1',name:'Shelly',templateId:'generic',signals:[{key:'status',topic:'shelly/status',payloadType:'text',direction:'output'}]};
+  const md={id:'shelly1',name:'Shelly',templateId:'generic',signals:[{key:'status',label:'Status',topic:'shelly/status',payloadType:'text',direction:'output'}]};
   f.store.save({endpoints:[],mqttDevices:[md],routes:[{id:'json-boolean',from:{type:'mqttDevice',id:'shelly1',signal:'status'},to:{type:'device',id:'d1',signal:'status'},enabled:true,transform:{kind:'json',path:'output',values:{true:'ON',false:'OFF'}}}]});
   assert.equal(f.store.diagnostics().length,0);
  } finally {f.cleanup();}
@@ -147,4 +147,23 @@ test('unrecognized boolean map output remains a diagnostic conflict',()=>{
   f.store.save({endpoints:[{...f.endpoint,payloadType:'text'}],routes:[{id:'invalid-boolean',from:{type:'mqtt',id:'m1'},to:{type:'device',id:'d1',signal:'status'},enabled:true,transform:{kind:'map',values:{PLAY:'MAYBE'}}}]});
   assert.match(f.store.diagnostics()[0].reasons.join(' '),/Ziel erwartet boolean/);
  } finally {f.cleanup();}
+});
+
+test('editing a standalone endpoint preserves route IDs and resolves the new topic in both directions', () => {
+  const f = fixture();
+  try {
+    const mqtt = {type:'mqtt',id:f.endpoint.id};
+    const knx = {type:'device',id:'d1',signal:'command'};
+    const route = {id:'r1', from:knx, to:mqtt, enabled:true, bidirectional:true};
+    f.store.save({endpoints:[f.endpoint],routes:[route]});
+    const renamed = {...f.endpoint, name:'New name', topic:'home/new/status'};
+    f.store.save({...f.store.list(), endpoints:[renamed]});
+    assert.deepEqual(f.store.routes,[route]);
+    assert.equal(f.store.resolve(mqtt,f.store.endpoints).topic,renamed.topic);
+    const persisted = new RoutingStore(f.store.deviceStore,f.gas,f.store.file);
+    assert.deepEqual(persisted.routes,[route]);
+    assert.equal(persisted.resolve(mqtt,persisted.endpoints).topic,renamed.topic);
+    assert.throws(()=>f.store.save({...f.store.list(),endpoints:[{...renamed,topic:'invalid/#'}]}),/Invalid or duplicate/);
+    assert.equal(f.store.resolve(mqtt,f.store.endpoints).topic,renamed.topic);
+  } finally {f.cleanup();}
 });

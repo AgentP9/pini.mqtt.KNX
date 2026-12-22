@@ -2,6 +2,7 @@
 
 const EventEmitter = require('events');
 const mqtt = require('mqtt');
+const { MqttSubscriptions } = require('./mqttSubscriptions');
 
 const RECONNECT_MIN_DELAY = 1000;   // 1 s
 const RECONNECT_MAX_DELAY = 60000;  // 60 s
@@ -14,6 +15,7 @@ class MqttHandler extends EventEmitter {
     super();
     this.config = config;
     this.client = null;
+    this.subscriptions = new MqttSubscriptions();
     this.connected = false;
     this._manualReconnectRequested = false;
     this._reconnectDelay = RECONNECT_MIN_DELAY;
@@ -36,6 +38,7 @@ class MqttHandler extends EventEmitter {
       this.connected = true;
       this._reconnectDelay = RECONNECT_MIN_DELAY; // reset backoff on success
       console.log('[MQTT] Connected');
+      this.subscriptions.attach(this.client);
       this.emit('connected');
     });
 
@@ -54,6 +57,7 @@ class MqttHandler extends EventEmitter {
     this.client.on('close', () => {
       const wasConnected = this.connected;
       this.connected = false;
+      this.subscriptions.detach();
       if (wasConnected) {
         this.emit('disconnected');
       }
@@ -77,17 +81,9 @@ class MqttHandler extends EventEmitter {
     }, delay);
   }
 
-  /**
-   * Subscribe to an additional MQTT topic beyond the default prefix wildcard.
-   * Safe to call at any time; silently skips when not connected.
-   * @param {string} topic
-   */
-  subscribe(topic) {
-    if (!this.client || !this.connected) return;
-    this.client.subscribe(topic, (err) => {
-      if (err) console.error('[MQTT] Subscribe error:', err.message);
-      else console.log(`[MQTT] Subscribed to ${topic}`);
-    });
+  /** Replace the desired set; reconnects automatically restore the latest set. */
+  setSubscriptions(topics) {
+    this.subscriptions.setTopics(topics);
   }
 
   /**
@@ -95,13 +91,13 @@ class MqttHandler extends EventEmitter {
    * @param {string} topic
    * @param {string|number} value
    */
-  publish(topic, value) {
+  publish(topic, value, options = {}) {
     if (!this.client || !this.connected) {
       console.error('[MQTT] Cannot publish – not connected');
       return;
     }
     const payload = typeof value === 'object' ? JSON.stringify(value) : String(value);
-    this.client.publish(topic, payload, { retain: false });
+    this.client.publish(topic, payload, { retain: options.retain === true });
     console.log(`[MQTT] Publish ${topic} = ${payload}`);
   }
 

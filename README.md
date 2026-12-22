@@ -7,6 +7,7 @@ KNX/MQTT bridge with a visual Routing Designer.
 - **Group addresses** (`groupaddresses.json`) define KNX addresses, names, DPTs and comments. They do not define routing direction.
 - **Devices** (`devices.json`) group KNX addresses into typed signals. A Switch requires a command address; its status address is optional.
 - **Routing Designer** (`routing.json`) is the sole source of truth for enabled connections, their direction and value transformations. KNX→MQTT, MQTT→KNX, bidirectional and KNX→KNX connections are configured here.
+- Einzelne MQTT-Endpunkte und MQTT-Devices können im Routing Designer über das Stiftsymbol bearbeitet werden. „Speichern & aktivieren“ behält die Verbindungs-IDs bei, speichert die Konfiguration und aktualisiert benötigte MQTT-Subscriptions ohne Neustart. Nicht mehr benötigte Topics werden abgemeldet; reine Publish-Ziele werden nicht abonniert. Bei fehlender Brokerverbindung gilt die neue Konfiguration ab dem nächsten Reconnect. Bereits separat als MQTT-Freigabe in einem Logikbaustein eingetragene Topics bleiben eigenständige Eingänge und müssen bei Bedarf dort geändert werden. Ein laufender Treppenhauslicht-Timer muss vor einer Änderung seines Zieltopics beendet sein.
 - **MQTT devices** define topics and payload types. The bridge subscribes to topics referenced by enabled routes rather than implicitly subscribing to `knx/#`.
 
 Only enabled Routing Designer connections forward telegrams. Merely adding a group address or a device does **not** automatically publish to MQTT or accept MQTT commands.
@@ -24,9 +25,22 @@ The GA editor and ETS XML import preserve only the address, name, DPT and commen
 
 The web dashboard manages KNX group addresses and devices. Use **Routing Designer** to connect signals to MQTT topics, configure directions, enable/disable routes and edit transformations.
 
-### Astro MQTT device
+### Internes Astro-Device
 
-In **Verbindungen → Hinzufügen → MQTT-Device**, select **Astro-Device** and enter a base topic, for example `home/astro`. The template creates four boolean output channels: `sunrise/start`, `sunrise/end`, `sunset/start`, and `sunset/end` (topics under the selected base). Connect a channel to a boolean KNX signal and activate the changes to subscribe to its topic. The bridge expects an external Astro publisher to send `true`/`false` (or `1`/`0`, `ON`/`OFF`); it does not calculate sunrise or sunset times itself.
+Das **Astro-Device ist ein interner Logikbaustein**. Es benötigt weder einen externen MQTT-Astro-Publisher noch eine eigene MQTT-Verbindung.
+
+1. Im **Routing Designer** auf **Hinzufügen → Logik → Internen Astro-Baustein anlegen** klicken.
+2. Name, Breitengrad und Längengrad festlegen. Breitengrad und Längengrad werden in Dezimalgrad gespeichert.
+3. Optional für **Sunrise Start**, **Sunrise End**, **Sunset Start**, **Sunset End** und **Tag/Nacht** separate Offsets in Minuten konfigurieren. Positive Werte verzögern, negative verfrühen die Schaltzeitpunkte.
+4. Übernehmen und **Änderungen aktivieren** auswählen.
+
+Die fünf Ausgänge erscheinen direkt in der mittleren Logik-Ebene des Routing Designers. Der Baustein kann über seinen Kopf verschoben werden; diese Bildschirmposition wird nur während der aktuellen Seitensitzung gehalten. **Tag/Nacht** liefert TRUE am Tag und FALSE in der Nacht. Sunrise-/Sunset-Kanäle liefern Boolean-Zustände entsprechend den jeweiligen astronomischen Schwellenwerten, keine Impulse.
+
+Ein Ausgang kann direkt als Quelle einer KNX- oder MQTT-Route ausgewählt werden. Für das Treppenhauslicht lässt sich ein Astro-Ausgang außerdem direkt mit dem **Enable-Port** verbinden (oder über **Externe Freigabe → Astro (intern)** im Verbindungsdialog auswählen). Mit **Enable invertieren** kann die Freigabe beispielsweise auf die Nacht begrenzt werden: TRUE (Tag) sperrt und FALSE (Nacht) gibt frei.
+
+Die Standortdaten und Offsets werden in `routing.json` unter `astroBlocks` gespeichert. Nach dem Containerstart initialisiert die Bridge die aktuellen Zustände selbst; es werden keine Portainer-Umgebungsvariablen `ASTRO_*` mehr benötigt. Die Berechnung verwendet eine astronomische Näherungsformel und ist nicht für sicherheitskritische Anwendungen bestimmt.
+
+**Migration:** Frühere MQTT-Astro-Devices, die ausschließlich als Quelle verwendet wurden, werden beim Laden in interne Astro-Bausteine umgewandelt; vorhandene Routen behalten ihre Zuordnung. Migrierte Bausteine sind zunächst **deaktiviert**, da die alte MQTT-Konfiguration keine Standortkoordinaten enthält. Den Baustein bearbeiten, Standort setzen und aktivieren. Vor dem Deployment die Konfiguration sichern. Bei alten Astro-Devices, die als *Ziel* verwendet wurden, erfolgt keine automatische Konvertierung; in diesem Fall erscheint eine Warnung im Backend-Log.
 
 Dashboard switch and heating setpoint controls send explicit diagnostic KNX writes; they do not constitute MQTT routes or actuator confirmation.
 
@@ -36,9 +50,32 @@ Use the supplied `docker-compose.yml`, `Dockerfile` and `.env.example` for envir
 
 Before deploying this breaking architecture cleanup, back up your configuration and verify that all desired data flows are represented by enabled routes. Implicit routing and migration/cleanup endpoints are no longer available.
 
+### Build information (Docker / Portainer)
+
+All application pages display the image build time and Git provenance in the footer. The regular Compose/Portainer deployment remains a source build (`build.context: .`); no extra configuration or Git checkout inside the build context is required.
+
+- Without source metadata the build succeeds and the footer displays **Git-Stand unbekannt** with the actual image build timestamp.
+- For a verified revision, provide the following optional **build arguments** (in Portainer, configure them as stack environment variables before building; they are passed through by Compose):
+  - `BUILD_SOURCE_BRANCH`: the checked-out branch, e.g. `main`
+  - `BUILD_SOURCE_COMMIT`: its full 40-character commit SHA (not a tag or shortened SHA)
+  - `BUILD_SOURCE_REPOSITORY`: defaults to `https://github.com/AgentP9/pini.mqtt.KNX.git`
+  - `BUILD_INFO_STRICT`: defaults to `false`; optionally set `true` for CI/release builds that must reject unavailable or mismatched provenance.
+
+Example for a clean checkout in Bash:
+
+```sh
+BUILD_SOURCE_BRANCH="$(git branch --show-current)" \
+BUILD_SOURCE_COMMIT="$(git rev-parse HEAD)" docker compose build
+docker compose up -d
+```
+
+The optional verification checks the explicit remote branch head and all application files copied into the image against the given commit. A stale SHA, changed source, missing credentials or unavailable repository results in **unknown**, never an invented revision. Strict mode fails instead. Without arguments, there is no remote Git request. No Git client is included in the final image. The build timestamp is generated when the image layer is built, not when a container starts (Docker may reuse that layer). To refresh the timestamp for otherwise identical inputs, rebuild with `--no-cache`.
+
+The JSON is served at `/build-info.json` with no-store caching. A local Node.js run without this generated file also shows the unknown Git status. OCI source labels identify the repository; revision/branch labels are intentionally not set from unverified arguments.
+
 ## Testing
 
-Run `npm test` to execute the Node.js regression tests. Verify real KNX and MQTT traffic in your installation before relying on automation.
+Run `node --test tests/*.test.js` to execute the Node.js regression tests. The focused Astro, routing and staircase checks run automatically through GitHub Actions. Verify real KNX and MQTT traffic in your installation before relying on automation.
 
 ## Progressive Web App (PWA)
 

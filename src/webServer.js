@@ -31,7 +31,9 @@ class WebServer {
     this.app.use(express.json());
 
     // Serve static frontend
-    this.app.use(express.static(path.join(__dirname, '../public')));
+    this.app.use(express.static(path.join(__dirname, '../public'), {
+      setHeaders: (res, file) => { if (path.basename(file) === 'build-info.json') res.setHeader('Cache-Control', 'no-store'); },
+    }));
 
     this.app.get('/api/routing/diagnostics', (_req, res) => res.json({ issues: this.routingStore.diagnostics() }));
     this.app.post('/api/routing/diagnostics/accept', (req, res) => {
@@ -43,6 +45,9 @@ class WebServer {
         return res.json(data);
       } catch (err) { return res.status(err.message === 'Diagnostic not found' ? 404 : 500).json({ error: err.message }); }
     });
+
+    // Internal Astro values, not MQTT endpoints. Configuration is part of routing.json.
+    this.app.get('/api/logic/astro/status', (_req, res) => res.json(this.astro?.snapshot() || {}));
 
     // Staircase light logic: configuration and live countdown.
     this.app.get('/api/logic/staircase', (_req, res) => res.json(this.staircaseLogic.list()));
@@ -141,6 +146,17 @@ class WebServer {
             return res.status(409).json({ error: 'Connection has staircase logic: remove the logic before deleting, reversing or rewiring the connection (' + block.name + ')' });
           }
         }
+        for (const block of this.staircaseLogic.list()) {
+          if (block.enableInput?.type !== 'astro' && block.input.type !== 'astro') continue;
+          for (const endpoint of [block.enableInput, block.input].filter(e => e?.type === 'astro')) {
+            const pos = endpoint.value.lastIndexOf(':');
+            const id = endpoint.value.slice(0, pos), signal = endpoint.value.slice(pos + 1);
+            if (!(proposed.astroBlocks || this.routingStore.astroBlocks).some(b => b.id === id) || !['sunriseStart','sunriseEnd','sunsetStart','sunsetEnd','day'].includes(signal))
+              return res.status(409).json({ error: 'Astro-Ausgang wird von Logikbaustein '+block.name+' verwendet. Verbindung zuerst entfernen.' });
+          }
+        }
+        // Validate against the proposed topics before the atomic graph write.
+        this.staircaseLogic.validateRouting({ ...this.routingStore.list(), ...proposed });
         const data = this.routingStore.save(proposed);
         this.eventEmitter.emit('routing-changed', data);
         res.json(data);

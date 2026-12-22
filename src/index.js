@@ -4,6 +4,7 @@ const EventEmitter = require('events');
 const config = require('./config');
 const KnxHandler = require('./knxHandler');
 const MqttHandler = require('./mqttHandler');
+const { desiredMqttTopics } = require('./mqttSubscriptions');
 const WebServer = require('./webServer');
 const StaircaseLogic = require('./staircaseLogic');
 const path = require('path');
@@ -31,24 +32,20 @@ const staircaseLogic = new StaircaseLogic({
 webServer.staircaseLogic = staircaseLogic;
 eventEmitter.on('staircase-changed', blocks => {
   webServer.io.emit('staircase', blocks);
-  if (mqttHandler.connected) staircaseLogic.mqttTopics().forEach(topic => mqttHandler.subscribe(topic));
+  syncMqttSubscriptions();
 });
 knxHandler.on('groupValueWrite', ({ address, value }) => staircaseLogic.trigger('knx', address, value));
 mqttHandler.on('message', ({ topic, value }) => staircaseLogic.trigger('mqtt', topic, value));
-mqttHandler.on('connected', () => staircaseLogic.mqttTopics().forEach(topic => mqttHandler.subscribe(topic)));
 
 // ── Router helpers ─────────────────────────────────────────────────────────────
 
 // Routing Designer is the sole authority for message flow.
 const routingStore = webServer.routingStore;
 staircaseLogic.bindRouting(routingStore);
-function subscribeVisualRoutes() {
-  for (const route of routingStore.routes) {
-    if (route.enabled && (['mqtt', 'mqttDevice'].includes(route.from.type) || route.bidirectional)) {
-      try { const ref = route.bidirectional && route.from.type === 'device' ? route.to : route.from; const endpoint = routingStore.resolve(ref, routingStore.endpoints); if (endpoint.topic) mqttHandler.subscribe(endpoint.topic); } catch (err) { console.warn('[ROUTING]', err.message); }
-    }
-  }
+function syncMqttSubscriptions() {
+  mqttHandler.setSubscriptions(desiredMqttTopics(routingStore, staircaseLogic));
 }
+syncMqttSubscriptions();
 function routePayload(value, type, toKnx, transform) {
   if (transform?.kind === 'json') {
     let parsed;
@@ -133,8 +130,10 @@ mqttHandler.on('message', ({ topic, value }) => {
     } catch (err) { console.warn('[ROUTING] Invalid MQTT route:', err.message); }
   }
 });
-mqttHandler.on('connected', subscribeVisualRoutes);
-eventEmitter.on('routing-changed', subscribeVisualRoutes);
+eventEmitter.on('routing-changed', () => {
+  staircaseLogic.refreshRouting();
+  syncMqttSubscriptions();
+});
 
 // ── KNX → MQTT ─────────────────────────────────────────────────────────────────
 knxHandler.on('groupValueWrite', ({ address, src, value, name }) => {
@@ -197,3 +196,34 @@ mqttHandler.on('disconnected', () =>
 
 // Allow dashboard-triggered MQTT restart (refreshes connection + subscriptions)
 eventEmitter.on('mqtt-restart', () => mqttHandler.restart());
+
+// Astro outputs live entirely inside this process; MQTT is only used for explicit external routes.
+const {AstroDevice}=require('./astroDevice');
+const astro=new AstroDevice({
+ blocks:()=>routingStore.astroBlocks,
+ onChange:states=>webServer.io.emit('astro',states),
+ onInactive:(id,signal)=>staircaseLogic.invalidateEnable('astro',id+':'+signal),
+ emit:(id,signal,value)=>{
+  const raw=value?'ON':'OFF';
+  staircaseLogic.trigger('astro',id+':'+signal,raw);
+  for(const route of routingStore.routes){
+   if(!route.enabled||route.from.type!=='astro'||route.from.id!==id||route.from.signal!==signal)continue;
+   try{
+    const destination=routingStore.resolve(route.to,routingStore.endpoints);
+    if(staircaseLogic.onRoute(route.id,raw))continue;
+    const payload=routePayload(raw,'boolean',Boolean(destination.address),route.transform);
+    if(payload===null)continue;
+    let sent=false;
+    if(destination.address){sent=Boolean(knxHandler.connected&&knxHandler.write(destination.address,payload));}
+    else if(destination.topic&&mqttHandler.connected){publishVisualRoute(destination.topic,payload);sent=true;}
+    if(sent)eventEmitter.emit('routing-traffic',{id:route.id,value:payload,direction:'ASTRO→'+(destination.address?'KNX':'MQTT'),timestamp:new Date().toISOString()});
+   }catch(err){console.warn('[ASTRO] Invalid route:',err.message);}
+  }
+ }
+});
+webServer.astro=astro;
+mqttHandler.on('connected',()=>astro.tick(true));
+knxHandler.on('connected',()=>astro.tick(true));
+eventEmitter.on('routing-changed',()=>astro.tick(true));
+setInterval(()=>astro.tick(),1000).unref();
+astro.tick(true);

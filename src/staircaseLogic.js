@@ -18,6 +18,7 @@ class StaircaseLogic {
     this.schedule = schedule;
     this.cancel = cancel;
     this.timers = new Map();
+    this.permissions = new Map();
     const data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { blocks: [] };
     if (!Array.isArray(data.blocks)) throw Error('Invalid staircase configuration');
     this.blocks = data.blocks.map(b => this.validate(b));
@@ -29,8 +30,19 @@ class StaircaseLogic {
     if (!Number.isInteger(b.durationSeconds) || b.durationSeconds < 1 || b.durationSeconds > MAX_DURATION) throw Error('Duration must be 1–86400 seconds');
     if (b.routeId && (typeof b.routeId !== 'string' || b.routeId.length > 120)) throw Error('Invalid route ID');
     for (const endpoint of [b.input, b.output]) {
-      if (!endpoint || !['knx', 'mqtt'].includes(endpoint.type)) throw Error('Endpoint type must be knx or mqtt');
-      if (endpoint.type === 'knx' ? !isAddress(endpoint.value) : !isTopic(endpoint.value)) throw Error('Invalid endpoint address/topic');
+      if (!endpoint || !['knx', 'mqtt', 'astro'].includes(endpoint.type)) throw Error('Endpoint type must be knx, mqtt or astro');
+      if (endpoint.type === 'knx' ? !isAddress(endpoint.value) : endpoint.type === 'astro' ? !/^[a-zA-Z0-9_-]+:[a-zA-Z]+$/.test(endpoint.value) : !isTopic(endpoint.value)) throw Error('Invalid endpoint address/topic');
+    }
+    const enableInput = b.enableInput || null;
+    if (enableInput) {
+      if (!['knx','mqtt','astro'].includes(enableInput.type) || !(enableInput.type === 'knx' ? isAddress(enableInput.value) : enableInput.type === 'astro' ? typeof enableInput.value === 'string' && /^[a-zA-Z0-9_-]+:[a-zA-Z]+$/.test(enableInput.value) : isTopic(enableInput.value))) throw Error('Invalid enable input');
+      if (enableInput.inverted !== undefined && typeof enableInput.inverted !== 'boolean') throw Error('Invalid enable inversion flag');
+      if (enableInput.type === 'astro' && this.routingStore) {
+        const colon = enableInput.value.lastIndexOf(':'), id = enableInput.value.slice(0,colon), signal = enableInput.value.slice(colon+1);
+        if (!this.routingStore.astroBlocks.some(b => b.id === id) || !['sunriseStart','sunriseEnd','sunsetStart','sunsetEnd','day'].includes(signal)) throw Error('Astro enable output not found');
+      }
+      if ([b.input,b.output].some(e => e.type === enableInput.type && e.value === enableInput.value)) throw Error('Enable input must differ from trigger and output');
+      if (enableInput.type === 'knx' && this.routingStore && !this.routingStore.groupAddresses?.some(g => g.address === enableInput.value && ['1.001','1.002'].includes(g.dpt))) throw Error('Enable input requires DPT 1.001 or 1.002');
     }
     const dimmer = b.dimmer || { enabled: false };
     if (typeof dimmer.enabled !== 'boolean' && dimmer.enabled !== undefined) throw Error('Invalid dimmer enabled flag');
@@ -42,10 +54,10 @@ class StaircaseLogic {
       if (this.routingStore && ga?.dpt !== '5.001') throw Error('Dimmer address must have DPT 5.001');
     }
     if (b.input.type === b.output.type && b.input.value === b.output.value) throw Error('Input and output must differ (feedback loop)');
-    return { id: b.id || crypto.randomUUID(), routeId: b.routeId || null, name, enabled: b.enabled !== false, durationSeconds: b.durationSeconds, dimmer: dimmer.enabled ? { enabled: true, address: dimmer.address, percent: dimmer.percent } : { enabled: false }, input: { type: b.input.type, value: b.input.value }, output: { type: b.output.type, value: b.output.value } };
+    return { id: b.id || crypto.randomUUID(), routeId: b.routeId || null, name, enableInput, enabled: b.enabled !== false, durationSeconds: b.durationSeconds, dimmer: dimmer.enabled ? { enabled: true, address: dimmer.address, percent: dimmer.percent } : { enabled: false }, input: { type: b.input.type, value: b.input.value }, output: { type: b.output.type, value: b.output.value } };
   }
   list() {
-    return this.blocks.map(b => ({ ...b, active: this.timers.has(b.id), expiresAt: this.timers.get(b.id)?.expiresAt || null }));
+    return this.blocks.map(b => ({ ...b, released: !b.enableInput || this.permissions.get(b.id) === true, active: this.timers.has(b.id), expiresAt: this.timers.get(b.id)?.expiresAt || null }));
   }
   persist(blocks) {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
@@ -55,22 +67,47 @@ class StaircaseLogic {
       fs.renameSync(tmp, this.file);
     } finally { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); }
   }
-  bindRouting(store) { this.routingStore = store; }
-  routeEndpoints(routeId) {
-    const route = this.routingStore?.routes.find(r => r.id === routeId);
+  bindRouting(store) {
+    this.routingStore = store;
+    this.refreshRouting();
+  }
+  routeEndpoints(routeId, graph = this.routingStore) {
+    const route = graph?.routes.find(r => r.id === routeId);
     if (!route) throw Error('Connection does not exist; create a connection first');
     if (route.bidirectional) throw Error('Logic requires a unidirectional connection');
-    const from = this.routingStore.resolve(route.from, this.routingStore.endpoints);
-    const to = this.routingStore.resolve(route.to, this.routingStore.endpoints);
+    const from = this.routingStore.resolve(route.from, graph.endpoints, graph.mqttDevices, graph.astroBlocks);
+    const to = this.routingStore.resolve(route.to, graph.endpoints, graph.mqttDevices, graph.astroBlocks);
     if (from.type !== 'boolean' || to.type !== 'boolean') throw Error('Staircase logic requires boolean signals');
-    const endpoint = x => x.address ? { type: 'knx', value: x.address } : { type: 'mqtt', value: x.topic };
+    const endpoint = x => x.astro ? { type: 'astro', value: x.astro.id+':'+x.astro.signal } : x.address ? { type: 'knx', value: x.address } : { type: 'mqtt', value: x.topic };
     return { input: endpoint(from), output: endpoint(to) };
+  }
+  // Resolve route-bound inputs/outputs from the graph rather than treating the
+  // copies in staircase-logic.json as a second source of truth.
+  validateRouting(graph) {
+    for (const block of this.blocks.filter(b => b.routeId)) {
+      const endpoints = this.routeEndpoints(block.routeId, graph);
+      this.validate({ ...block, ...endpoints });
+      if (this.timers.has(block.id) && JSON.stringify(block.output) !== JSON.stringify(endpoints.output)) {
+        throw Error('Wait for the active staircase timer before changing its output: ' + block.name);
+      }
+    }
+  }
+  refreshRouting() {
+    let changed = false;
+    for (const block of this.blocks.filter(b => b.routeId)) {
+      const endpoints = this.routeEndpoints(block.routeId);
+      if (JSON.stringify(block.input) === JSON.stringify(endpoints.input) &&
+          JSON.stringify(block.output) === JSON.stringify(endpoints.output)) continue;
+      Object.assign(block, endpoints);
+      changed = true;
+    }
+    if (changed) this.onChange(this.list());
   }
   onRoute(routeId, payload) {
     const block = this.blocks.find(b => b.routeId === routeId && b.enabled);
     if (!block) return false;
     // Consume the original route, never forward the unmodified command.
-    if (!['ON','OFF','TRUE','FALSE','1','0','OK'].includes(String(payload).trim().toUpperCase())) return true;
+    if (!['ON','OFF','TRUE','FALSE','1','0'].includes(String(payload).trim().toUpperCase())) return true;
     this.trigger(block.input.type, block.input.value, payload, routeId);
     return true;
   }
@@ -85,7 +122,10 @@ class StaircaseLogic {
     const next = id ? this.blocks.map(b => b.id === id ? candidate : b) : [...this.blocks, candidate];
     if (next.length > 100) throw Error('Maximum 100 logic blocks');
     this.persist(next);
-    if (id) this.stop(id);
+    if (id) {
+      this.stop(id);
+      if (JSON.stringify(this.blocks.find(b => b.id === id)?.enableInput) !== JSON.stringify(candidate.enableInput)) this.permissions.delete(id);
+    }
     this.blocks = next;
     this.onChange(this.list());
     return candidate;
@@ -95,6 +135,7 @@ class StaircaseLogic {
     const next = this.blocks.filter(b => b.id !== id);
     this.persist(next);
     this.stop(id);
+    this.permissions.delete(id);
     this.blocks = next;
     this.onChange(this.list());
     return true;
@@ -109,28 +150,52 @@ class StaircaseLogic {
     return this.publishMqtt(endpoint.value, value);
   }
   trigger(type, value, payload, routeId = null) {
-    // KNX DPT1.017: both telegram values are triggers; MQTT accepts explicit ON/OFF equivalents.
-    if (type === 'mqtt' && !['ON', 'OFF', 'TRUE', 'FALSE', '1', '0'].includes(String(payload).trim().toUpperCase())) return;
+    const command = String(payload).trim().toUpperCase();
+    if (!['ON','OFF','TRUE','FALSE','1','0'].includes(command)) return;
+    const isOn = ['ON','TRUE','1'].includes(command);
     for (const block of this.blocks) {
-      if (!block.enabled || block.input.type !== type || block.input.value !== value || (routeId ? block.routeId !== routeId : Boolean(block.routeId))) continue;
-      // Only arm when the ON command can actually be delivered.
-      const started = block.dimmer?.enabled
-        ? this.writeKnx(block.dimmer.address, String(block.dimmer.percent))
-        : this.send(block.output, 'ON');
-      if (started === false) continue;
+      if (!routeId && block.enabled && block.enableInput?.type === type && block.enableInput.value === value) {
+        const released = block.enableInput.inverted === true ? !isOn : isOn;
+        this.permissions.set(block.id, released);
+        if (!released) { this.stop(block.id); this.send(block.output, 'OFF'); }
+        this.onChange(this.list());
+      }
+      if (!block.enabled || (block.enableInput && this.permissions.get(block.id) !== true) || block.input.type !== type || block.input.value !== value || (routeId ? block.routeId !== routeId : Boolean(block.routeId))) continue;
       this.stop(block.id);
+      if (isOn) {
+        if (block.dimmer?.enabled) this.writeKnx(block.dimmer.address, String(block.dimmer.percent));
+        else this.send(block.output, 'ON');
+        this.onChange(this.list());
+        continue;
+      }
       const expiresAt = this.now() + block.durationSeconds * 1000;
+      const token = {};
       const handle = this.schedule(() => {
-        if (this.timers.get(block.id)?.expiresAt !== expiresAt) return;
+        if (this.timers.get(block.id)?.token !== token) return;
         this.timers.delete(block.id);
         this.send(block.output, 'OFF');
         this.onChange(this.list());
       }, block.durationSeconds * 1000);
-      this.timers.set(block.id, { handle, expiresAt });
+      this.timers.set(block.id, { handle, expiresAt, token });
       this.onChange(this.list());
     }
   }
-  mqttTopics() { return [...new Set(this.blocks.filter(b => b.enabled && b.input.type === 'mqtt').map(b => b.input.value))]; }
+  // A removed/disabled internal source is unknown, not FALSE: always fail closed,
+  // even when an inverted enable would otherwise interpret FALSE as release.
+  invalidateEnable(type, value) {
+    let changed = false;
+    for (const block of this.blocks) {
+      if (!block.enabled || block.enableInput?.type !== type || block.enableInput.value !== value) continue;
+      const wasReleased = this.permissions.get(block.id) === true;
+      const hadTimer = this.timers.has(block.id);
+      this.permissions.delete(block.id);
+      if (hadTimer) this.stop(block.id);
+      if (wasReleased || hadTimer) this.send(block.output, 'OFF');
+      changed = true;
+    }
+    if (changed) this.onChange(this.list());
+  }
+  mqttTopics() { return [...new Set(this.blocks.filter(b => b.enabled).flatMap(b => [b.routeId ? null : b.input,b.enableInput].filter(e => e?.type === 'mqtt').map(e => e.value)))]; }
   close() { for (const id of this.timers.keys()) this.stop(id); }
 }
 module.exports = StaircaseLogic;
