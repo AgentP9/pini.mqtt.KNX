@@ -153,6 +153,8 @@ class WebServer {
               return res.status(409).json({ error: 'Astro-Ausgang wird von Logikbaustein '+block.name+' verwendet. Verbindung zuerst entfernen.' });
           }
         }
+        // Validate against the proposed topics before the atomic graph write.
+        this.staircaseLogic.validateRouting({ ...this.routingStore.list(), ...proposed });
         const data = this.routingStore.save(proposed);
         this.eventEmitter.emit('routing-changed', data);
         res.json(data);

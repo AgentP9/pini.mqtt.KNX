@@ -148,3 +148,22 @@ test('unrecognized boolean map output remains a diagnostic conflict',()=>{
   assert.match(f.store.diagnostics()[0].reasons.join(' '),/Ziel erwartet boolean/);
  } finally {f.cleanup();}
 });
+
+test('editing a standalone endpoint preserves route IDs and resolves the new topic in both directions', () => {
+  const f = fixture();
+  try {
+    const mqtt = {type:'mqtt',id:f.endpoint.id};
+    const knx = {type:'device',id:'d1',signal:'command'};
+    const route = {id:'r1', from:knx, to:mqtt, enabled:true, bidirectional:true};
+    f.store.save({endpoints:[f.endpoint],routes:[route]});
+    const renamed = {...f.endpoint, name:'New name', topic:'home/new/status'};
+    f.store.save({...f.store.list(), endpoints:[renamed]});
+    assert.deepEqual(f.store.routes,[route]);
+    assert.equal(f.store.resolve(mqtt,f.store.endpoints).topic,renamed.topic);
+    const persisted = new RoutingStore(f.store.deviceStore,f.gas,f.store.file);
+    assert.deepEqual(persisted.routes,[route]);
+    assert.equal(persisted.resolve(mqtt,persisted.endpoints).topic,renamed.topic);
+    assert.throws(()=>f.store.save({...f.store.list(),endpoints:[{...renamed,topic:'invalid/#'}]}),/Invalid or duplicate/);
+    assert.equal(f.store.resolve(mqtt,f.store.endpoints).topic,renamed.topic);
+  } finally {f.cleanup();}
+});
